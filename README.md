@@ -4,7 +4,7 @@
 
 A [Windhawk](https://windhawk.net/) mod that stops accidental Caps Lock. A single press does nothing. Double-tap Caps Lock to turn it on, and double-tap again to turn it off.
 
-![Double-Tap Caps Lock demo](assets/double-tap-caps-lock-demo.gif)
+![Double-Tap Caps Lock demo](double-tap-caps-lock-demo.gif)
 
 ## How it works
 
