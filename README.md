@@ -2,35 +2,68 @@
 
 **Caps Lock, only when you mean it.**
 
-A [Windhawk](https://windhawk.net/) mod that stops accidental Caps Lock. A single press does nothing. Double-tap Caps Lock to turn it on, and double-tap again to turn it off.
+Ever hit Caps Lock while reaching for Shift or Tab? This [Windhawk](https://windhawk.net/) mod for Windows ignores a single press. Double-tap Caps Lock to turn it on and double-tap again to turn it off.
 
-![Double-Tap Caps Lock demo](double-tap-caps-lock-demo.gif)
+[View on Windhawk](https://windhawk.net/mods/double-tap-caps-lock) · [Source code](double-tap-caps-lock.wh.cpp) · [Windhawk PR #8970](https://github.com/ramensoftware/windhawk-mods/pull/8970)
 
-## How it works
-
-| Action | Without the mod | With Double-Tap Caps Lock |
-| --- | --- | --- |
-| Press Caps Lock once | Caps Lock toggles | Nothing happens |
-| Double-tap Caps Lock | Toggles twice | Caps Lock toggles |
-| Hold Caps Lock | Caps Lock toggles | Nothing happens |
-| Caps Lock, another key, Caps Lock | Toggles twice | Nothing happens |
-| Shift and all other keys | Normal | Normal |
-
-The double-tap window is 400 ms by default and can be set from 150 to 1000 ms in the mod's settings.
+![Typing in Notepad with one accidental press, then double-tapping to type ASAP in capitals and return to lowercase](double-tap-caps-lock-demo.gif)
 
 ## Install
 
-1. Install [Windhawk](https://windhawk.net/).
-2. Open Windhawk, click **Create a New Mod**, and replace the editor's contents with [`double-tap-caps-lock.wh.cpp`](double-tap-caps-lock.wh.cpp).
-3. Click **Compile Mod**, then exit editing mode.
+1. Open [Windhawk](https://windhawk.net/) and select **Explore**.
+2. Search for **Double-Tap Caps Lock** by **Ved Patel**.
+3. Select the mod and click **Install**.
+
+> **Already using a fork?** Disable the fork or any manually compiled copy before installing the catalog version. Two active copies can block each other’s double taps.
+
+## How it works
+
+| What you press | What happens |
+| --- | --- |
+| Caps Lock once | Caps Lock stays as it was. |
+| Caps Lock twice within the interval | Caps Lock switches on or off. |
+| Hold Caps Lock | Auto-repeat never counts as a second tap. |
+| Caps Lock, then A, then Caps Lock | A types normally and cancels the first tap. Caps Lock stays as it was. |
+| Two taps too far apart | The second tap starts a new pair. |
+| Shift + a letter | Shift works as usual. |
+
+Enabling or disabling the mod preserves the current Caps Lock state.
+
+## Adjust the timing
+
+Open **Windhawk → Home → Double-Tap Caps Lock → Settings**. Set **Double-tap interval (ms)** and click **Save settings**.
+
+The default is **400 ms**. Choose a value from **150 to 1000 ms**. Increase it if your double taps are missed, or decrease it if you still get accidental toggles.
+
+## Troubleshooting
+
+- **Double taps do nothing?** Check that only one copy is enabled. AutoHotkey scripts and PowerToys Keyboard Manager can also remap Caps Lock.
+- **Use Shift to turn off Caps Lock?** A user reported difficulty switching Caps Lock off with that Windows setting. See [issue #1](https://github.com/knightrider-GH/double-tap-caps-lock/issues/1). If Caps Lock gets stuck, disable the mod and use your usual Windows key to turn it off.
+- **Administrator apps and secure screens** can use the standard Windows Caps Lock behavior.
+- **On-screen keyboards and scripts** also need to double-tap Caps Lock in version 1.0.0.
+
+<details>
+<summary>Manual checks in Notepad</summary>
+
+Use a regular Notepad window, the default Windows Caps Lock setting and a single enabled copy of the mod. Start with Caps Lock off. Pause between checks so the previous tap expires.
+
+1. Tap Caps Lock once and type `a`. Expect lowercase `a`.
+2. Double-tap and type `a`. Expect `A`. Double-tap again and type `a`. Expect `a`.
+3. Hold Caps Lock for two seconds, release it and type `a`. Expect `a`.
+4. Quickly press Caps Lock, A, Caps Lock, A. Expect `aa`.
+5. Press Shift + A. Expect `A`.
+6. Try two taps about half a second apart. At 150 ms they should leave Caps Lock unchanged. At 1000 ms they should toggle it. Restore your preferred interval afterward.
+7. With Caps Lock on, disable and re-enable the mod. Check that Caps Lock stays on, then double-tap to turn it off.
+
+</details>
 
 ## Privacy
 
-No keystrokes are recorded, stored or sent anywhere. The mod only checks whether a key press is Caps Lock, the time between two Caps Lock presses, and whether another key was pressed in between. No simulated keystrokes and no polling.
+The mod checks key events locally to detect a double tap. It never logs or sends what you type. It uses no simulated keystrokes or continuous polling.
 
 ## Feedback
 
-Found a bug or have an idea? [Open an issue](https://github.com/knightrider-GH/double-tap-caps-lock/issues).
+[Report a bug or suggest a feature](https://github.com/knightrider-GH/double-tap-caps-lock/issues). For bugs, include your Windows and Windhawk versions, the interval you chose and the steps to reproduce the problem.
 
 ## License
 
