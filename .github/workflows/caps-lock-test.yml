@@ -1,0 +1,165 @@
+name: Caps Lock regression check
+on:
+  push:
+    branches: [test/double-tap-v1.1.0]
+    paths: [double-tap-caps-lock.wh.cpp, .github/workflows/caps-lock-test.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise Windows Caps Lock behavior on this disposable runner
+        shell: python {0}
+        run: |
+          from pathlib import Path
+          import subprocess
+          source = Path('double-tap-caps-lock.wh.cpp').read_text(encoding='utf-8')
+          hook = source[source.index('namespace smartcaps {'):source.index('DWORD WINAPI run(')] + '\n}\n'
+          check = r'''
+          #include <windows.h>
+          #include <atomic>
+          #include <cstdio>
+          #include <cstring>
+          #include <initializer_list>
+          #include <string>
+          #include <fstream>
+          #include <cstdlib>
+          #define CallNextHookEx(...) 0  // Inspect the decision without forwarding the test copy.
+          #include "hook.h"
+          #undef CallNextHookEx
+          // The runner creates its own test window. Only count Caps Lock transitions
+          // during the short test, without reading or logging any typed text.
+          static HWND window;
+          static HHOOK filter;
+          static int capsDown, capsUp, injected, zeroScan, blocked, sent;
+          static bool simulatePhysical;
+          static constexpr ULONG_PTR testKey = 0x54415031;
+          static LRESULT CALLBACK probe(int code, WPARAM msg, LPARAM data) {
+              if (code != HC_ACTION) return CallNextHookEx(nullptr,code,msg,data);
+              auto key = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
+              bool cap = key.vkCode == VK_CAPITAL;
+              if (cap) {
+                  if (key.flags & LLKHF_UP) ++capsUp;
+                  else ++capsDown;
+                  injected += !!(key.flags & LLKHF_INJECTED);
+                  zeroScan += key.scanCode == 0;
+              }
+              if (!simulatePhysical) return CallNextHookEx(nullptr,code,msg,data);
+              // Treat only our own marked input as physical in the unit under test.
+              // Leave the OS-generated events exactly as Windows sent them.
+              if (key.dwExtraInfo == testKey)
+                  key.flags &= ~(LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED);
+              auto result = smartcaps::keyboard(code,msg,reinterpret_cast<LPARAM>(&key));
+              if (cap && result) ++blocked;
+              return result ? result : CallNextHookEx(nullptr,code,msg,data);
+          }
+          static void pump(unsigned ms=75) {
+              MSG m{};
+              auto t=GetTickCount64();
+              do {
+                  while (PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) {
+                      TranslateMessage(&m);
+                      DispatchMessageW(&m);
+                  }
+                  Sleep(1);
+              } while(GetTickCount64()-t<ms);
+          }
+          static int state(){return GetKeyState(VK_CAPITAL)&1;}
+          static void key(int vk, bool physical=true) {
+              INPUT pair[2]{};
+              for (int i=0;i<2;i++){
+                  pair[i].type=INPUT_KEYBOARD;
+                  pair[i].ki.wVk=vk;
+                  pair[i].ki.wScan=MapVirtualKeyW(vk,MAPVK_VK_TO_VSC);
+                  if (physical) pair[i].ki.dwExtraInfo=testKey;
+                  if(i)pair[i].ki.dwFlags=KEYEVENTF_KEYUP;
+              }
+              sent+=SendInput(2,pair,sizeof(INPUT));
+              pump();
+          }
+          static std::ofstream report;
+          static int failures;
+          static void result(const char* label, bool ok) {
+              char line[240];
+              snprintf(line,sizeof(line),"%s | %s | %d | %d/%d | %d | %d | %d | %d",
+                       label,ok?"pass":"FAIL",state(),capsDown,capsUp,injected,zeroScan,blocked,sent);
+              puts(line);
+              report<<line<<std::endl;
+              failures+=!ok;
+              capsDown=capsUp=injected=zeroScan=blocked=sent=0;
+          }
+          static HKL layout;
+          static bool mode(bool shift) {
+              auto ok=ActivateKeyboardLayout(layout,KLF_RESET|(shift?KLF_SHIFTLOCK:0));
+              pump();
+              return ok!=nullptr;
+          }
+          static void reset() {
+              simulatePhysical=false;
+              mode(false);
+              if (state()) key(VK_CAPITAL);
+              smartcaps::gate=smartcaps::TapGate();
+              capsDown=capsUp=injected=zeroScan=blocked=sent=0;
+          }
+          int main() {
+              report.open(std::getenv("GITHUB_STEP_SUMMARY"));
+              report<<"Test | Result | Lock | Caps down/up | Injected | Scan zero | Filtered | Sent\n"
+                      "---|---|---|---|---|---|---|---\n";
+              window=CreateWindowExW(0,L"STATIC",L"Caps test",WS_VISIBLE|WS_OVERLAPPEDWINDOW,
+                                     10,10,240,100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+              SetForegroundWindow(window);
+              SetFocus(window);
+              pump(200);
+              if (!window || GetForegroundWindow()!=window) {
+                  report<<"\nNo active desktop for the test window. No input sent.\n"; return 2;
+              }
+              layout=GetKeyboardLayout(0);
+              int original=state();
+              DWORD attributes=0, size=sizeof(attributes);
+              RegGetValueW(HKEY_CURRENT_USER,L"Keyboard Layout",L"Attributes",RRF_RT_REG_DWORD,
+                           nullptr,&attributes,&size);
+              filter=SetWindowsHookExW(WH_KEYBOARD_LL,probe,GetModuleHandleW(nullptr),0);
+              if (!filter) return 3;
+              for (int test=0;test<2;++test) {
+                  for (int shift:{VK_LSHIFT,VK_RSHIFT}) {
+                      reset();
+                      bool active=mode(true);
+                      simulatePhysical=test;
+                      key(VK_CAPITAL);
+                      if (test) key(VK_CAPITAL);
+                      result(test?"Double-tap on":"Native on",active && state());
+                      key(shift);
+                      result(shift==VK_LSHIFT?"Left Shift off":"Right Shift off",!state() && sent==2);
+                  }
+              }
+              reset();
+              simulatePhysical=true;
+              key(VK_CAPITAL);
+              result("First tap ignored",!state() && blocked==2);
+              key(VK_CAPITAL);
+              result("Second tap on",state() && !blocked);
+              key(VK_LSHIFT);
+              result("Normal Shift leaves lock on",state());
+              key(VK_CAPITAL);key(VK_CAPITAL);
+              result("Double-tap off",!state());
+              reset();
+              simulatePhysical=true;
+              key(VK_CAPITAL,false);
+              result("Software Caps on",state() && !blocked);
+              reset();
+              UnhookWindowsHookEx(filter);
+              if (original) key(VK_CAPITAL);
+              mode((attributes & KLF_SHIFTLOCK)!=0);
+              DestroyWindow(window);
+              return failures!=0;
+          }
+          '''
+          Path('hook.h').write_text(hook,encoding='utf-8')
+          Path('test.cpp').write_text(check,encoding='utf-8')
+          subprocess.run(['clang++','-std=c++20','-DUNICODE','-D_UNICODE','test.cpp','-o','test.exe','-luser32','-ladvapi32'],check=True)
+          subprocess.run([str(Path('test.exe').resolve())],check=True,timeout=30)
