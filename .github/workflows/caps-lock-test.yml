@@ -21,6 +21,7 @@ jobs:
           source = Path('double-tap-caps-lock.wh.cpp').read_text(encoding='utf-8')
           hook = source[source.index('namespace smartcaps {'):source.index('DWORD WINAPI run(')] + '\n}\n'
           check = r'''
+          #define _CRT_SECURE_NO_WARNINGS
           #include <windows.h>
           #include <atomic>
           #include <cstdio>
@@ -37,12 +38,25 @@ jobs:
           static HWND window;
           static HHOOK filter;
           static int capsDown, capsUp, injected, zeroScan, blocked, sent;
-          static bool simulatePhysical;
+          static std::atomic_bool simulatePhysical;
+          static std::atomic_bool details{true};
+          static DWORD shiftTime;
+          static HANDLE ready, finish;
+          static DWORD WINAPI monitor(LPVOID);
+          static std::atomic<unsigned> shiftCount;
           static constexpr ULONG_PTR testKey = 0x54415031;
           static LRESULT CALLBACK probe(int code, WPARAM msg, LPARAM data) {
               if (code != HC_ACTION) return CallNextHookEx(nullptr,code,msg,data);
               auto key = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
               bool cap = key.vkCode == VK_CAPITAL;
+              bool shift = key.vkCode==VK_SHIFT || key.vkCode==VK_LSHIFT || key.vkCode==VK_RSHIFT;
+              if (shift && !(key.flags & LLKHF_UP)) {shiftTime=key.time; ++shiftCount;}
+              if(details && (cap||shift)) {
+                  printf("CHECK %s flags=%lx scan=%lx test=%d shiftCount=%u msFromShift=%ld lock=%d shiftDown=%d\n",
+                      cap?"caps":"shift", key.flags,key.scanCode,key.dwExtraInfo==testKey,shiftCount.load(),
+                      static_cast<LONG>(key.time-shiftTime),GetKeyState(VK_CAPITAL)&1,
+                      (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0);
+              }
               if (cap) {
                   if (key.flags & LLKHF_UP) ++capsUp;
                   else ++capsDown;
@@ -57,6 +71,17 @@ jobs:
               auto result = smartcaps::keyboard(code,msg,reinterpret_cast<LPARAM>(&key));
               if (cap && result) ++blocked;
               return result ? result : CallNextHookEx(nullptr,code,msg,data);
+          }
+          static DWORD WINAPI monitor(LPVOID) {
+              MSG msg{};
+              PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
+              filter=SetWindowsHookExW(WH_KEYBOARD_LL,probe,GetModuleHandleW(nullptr),0);
+              SetEvent(ready);
+              while(MsgWaitForMultipleObjectsEx(1,&finish,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_OBJECT_0+1) {
+                  if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+              }
+              if(filter) UnhookWindowsHookEx(filter);
+              return 0;
           }
           static void pump(unsigned ms=75) {
               MSG m{};
@@ -123,20 +148,32 @@ jobs:
               DWORD attributes=0, size=sizeof(attributes);
               RegGetValueW(HKEY_CURRENT_USER,L"Keyboard Layout",L"Attributes",RRF_RT_REG_DWORD,
                            nullptr,&attributes,&size);
-              filter=SetWindowsHookExW(WH_KEYBOARD_LL,probe,GetModuleHandleW(nullptr),0);
-              if (!filter) return 3;
+              ready=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+              finish=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+              HANDLE thread=CreateThread(nullptr,0,monitor,nullptr,0,nullptr);
+              if (!thread || WaitForSingleObject(ready,5000)!=WAIT_OBJECT_0 || !filter) return 3;
               for (int test=0;test<2;++test) {
                   for (int shift:{VK_LSHIFT,VK_RSHIFT}) {
                       reset();
                       bool active=mode(true);
+                      DWORD current=0, cb=sizeof(current);
+                      auto err=RegGetValueW(HKEY_CURRENT_USER,L"Keyboard Layout",L"Attributes",RRF_RT_REG_DWORD,
+                                             nullptr,&current,&cb);
+                      printf("CHECK currentShiftLock=%d readResult=%ld\n",!!(current&KLF_SHIFTLOCK),err);
+                      shiftCount=0;
                       simulatePhysical=test;
                       key(VK_CAPITAL);
                       if (test) key(VK_CAPITAL);
                       result(test?"Double-tap on":"Native on",active && state());
+                      if(!test) {
+                          key(VK_CAPITAL);
+                          result("Caps while Shift mode on",state());
+                      }
                       key(shift);
                       result(shift==VK_LSHIFT?"Left Shift off":"Right Shift off",!state() && sent==2);
                   }
               }
+              details=false;
               reset();
               simulatePhysical=true;
               key(VK_CAPITAL);
@@ -152,7 +189,8 @@ jobs:
               key(VK_CAPITAL,false);
               result("Software Caps on",state() && !blocked);
               reset();
-              UnhookWindowsHookEx(filter);
+              SetEvent(finish);
+              WaitForSingleObject(thread,5000);
               if (original) key(VK_CAPITAL);
               mode((attributes & KLF_SHIFTLOCK)!=0);
               DestroyWindow(window);
