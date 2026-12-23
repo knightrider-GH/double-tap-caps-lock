@@ -21,7 +21,7 @@ jobs:
         shell: python {0}
         run: |
           from pathlib import Path
-          import subprocess
+          import os, subprocess
           source = Path('double-tap-caps-lock.wh.cpp').read_text(encoding='utf-8')
           hook = source[source.index('namespace smartcaps {'):source.index('DWORD WINAPI run(')] + '\n}\n'
           check = r'''
@@ -242,5 +242,14 @@ jobs:
           '''
           Path('hook.h').write_text(hook,encoding='utf-8')
           Path('test.cpp').write_text(check,encoding='utf-8')
-          subprocess.run(['clang++','-std=c++20','-DUNICODE','-D_UNICODE','test.cpp','-o','test.exe','-luser32','-ladvapi32'],check=True)
+          vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+          install = subprocess.check_output([str(vswhere), '-latest', '-products', '*',
+                                             '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+                                             '-property', 'installationPath'], text=True).strip()
+          dev = Path(install) / 'Common7/Tools/VsDevCmd.bat'
+          assert dev.is_file(), dev
+          Path('build.cmd').write_text(
+              f'@call "{dev}" -no_logo -arch=amd64 -host_arch=amd64 || exit /b 1\n'
+              'cl /nologo /std:c++20 /EHsc /DUNICODE /D_UNICODE test.cpp user32.lib advapi32.lib\n')
+          subprocess.run(['cmd.exe', '/d', '/c', 'build.cmd'], check=True)
           subprocess.run([str(Path('test.exe').resolve())],check=True,timeout=30)
