@@ -4,7 +4,7 @@
 
 Ever hit Caps Lock while reaching for Shift or Tab? This [Windhawk](https://windhawk.net/) mod for Windows ignores a single press. Double-tap Caps Lock to turn it on and double-tap again to turn it off.
 
-[View on Windhawk](https://windhawk.net/mods/double-tap-caps-lock) · [Source code](double-tap-caps-lock.wh.cpp) · [Windhawk PR #8970](https://github.com/ramensoftware/windhawk-mods/pull/8970)
+[View on Windhawk](https://windhawk.net/mods/double-tap-caps-lock) · [Original v1.0.0 source](double-tap-caps-lock.wh.cpp) · [Windhawk PR #8970](https://github.com/ramensoftware/windhawk-mods/pull/8970)
 
 ![Typing in Notepad with one accidental press, then double-tapping to type ASAP in capitals and return to lowercase](double-tap-caps-lock-demo.gif)
 
@@ -40,7 +40,7 @@ The default is **400 ms**. Choose a value from **150 to 1000 ms**. Increase it i
 - **Double taps do nothing?** Check that only one copy is enabled. AutoHotkey scripts and PowerToys Keyboard Manager can also remap Caps Lock.
 - **Use Shift to turn off Caps Lock?** This compatibility issue was fixed in [v1.1.0](https://github.com/ramensoftware/windhawk-mods/pull/9141). Update through Windhawk to use the corrected version. [Updated source code](https://github.com/ramensoftware/windhawk-mods/blob/main/mods/double-tap-caps-lock.wh.cpp).
 - **Administrator apps and secure screens** can use the standard Windows Caps Lock behavior.
-- **On-screen keyboards and scripts** also need to double-tap Caps Lock in version 1.0.0.
+- **On-screen keyboards and scripts** need a double tap in v1.0.0. In v1.1.0, the mod lets a single Caps Lock press through if Windows marks it as injected.
 
 <details>
 <summary>Manual checks in Notepad</summary>
