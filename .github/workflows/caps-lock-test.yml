@@ -1,7 +1,7 @@
-name: Caps Lock regression check
+name: Double-Tap Caps Lock v2 Windows checks
 on:
   push:
-    branches: [test/double-tap-v1.1.0]
+    branches: [test/double-tap-v2.0.0]
     paths: [double-tap-caps-lock.wh.cpp, .github/workflows/caps-lock-test.yml]
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
           from pathlib import Path
           import os, subprocess
           source = Path('double-tap-caps-lock.wh.cpp').read_text(encoding='utf-8')
-          hook = source[source.index('namespace smartcaps {'):source.index('DWORD WINAPI run(')] + '\n}\n'
+          hook = source[source.index('namespace smartcaps {'):source.index('// Official Windhawk')]
           check = r'''
           #define _CRT_SECURE_NO_WARNINGS
           #include <windows.h>
@@ -34,9 +34,21 @@ jobs:
           #include <string>
           #include <fstream>
           #include <cstdlib>
-          #define CallNextHookEx(...) 0  // Inspect the decision without forwarding the test copy.
+          #include <objidl.h>
+          #include <gdiplus.h>
+          #include <cwchar>
+          #include <vector>
+          static PCWSTR notification = L"disabled", position = L"bottomCenter", duration = L"normal";
+          static PCWSTR Wh_GetStringSetting(PCWSTR key) {
+              if (!wcscmp(key,L"Notification")) return notification;
+              if (!wcscmp(key,L"Position")) return position;
+              if (!wcscmp(key,L"Duration")) return duration;
+              return L"";
+          }
+          static int Wh_GetIntSetting(PCWSTR) {return 400;}
+          static void Wh_FreeStringSetting(PCWSTR) {}
+          #define Wh_Log(...) ((void)0)
           #include "hook.h"
-          #undef CallNextHookEx
           // The runner creates its own test window. Only count Caps Lock transitions
           // during the short test, without reading or logging any typed text.
           static HWND window;
@@ -65,7 +77,7 @@ jobs:
                   key.flags &= ~(LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED);
               auto result = smartcaps::keyboard(code,msg,reinterpret_cast<LPARAM>(&key));
               if (cap && result) ++blocked;
-              return result ? result : CallNextHookEx(nullptr,code,msg,data);
+              return result;
           }
           static DWORD WINAPI monitor(LPVOID) {
               MSG msg{};
@@ -131,6 +143,139 @@ jobs:
               smartcaps::interval.store(400);
               smartcaps::gate=smartcaps::TapGate();
               capsDown=capsUp=injected=zeroScan=blocked=sent=0;
+          }
+          namespace ui = smartcaps::notice;
+          static HWND panel() {
+              DWORD id=ui::threadId.load();
+              HWND w=nullptr;
+              if (id) EnumThreadWindows(id,[](HWND h,LPARAM data)->BOOL{
+                  LONG ex=GetWindowLongW(h,GWL_EXSTYLE);
+                  if(IsWindowVisible(h) && (ex&WS_EX_LAYERED)){
+                      *reinterpret_cast<HWND*>(data)=h;
+                      return FALSE;
+                  }
+                  return TRUE;
+              },reinterpret_cast<LPARAM>(&w));
+              return w;
+          }
+          static bool visible(bool on,int pos) {
+              HWND w=panel();
+              RECT r{};
+              MONITORINFO info{sizeof(info)};
+              WCHAR title[80]{};
+              if (!w || !GetWindowTextW(w,title,80) ||
+                  wcscmp(title,on?L"Caps Lock on":L"Caps Lock off") ||
+                  !GetWindowRect(w,&r) ||
+                  !GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info))
+                  return false;
+              RECT b=info.rcWork;
+              LONG ex=GetWindowLongW(w,GWL_EXSTYLE);
+              LONG flags=WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_TRANSPARENT;
+              return (ex & flags)==flags && GetForegroundWindow()==window &&
+                  r.top>=b.top && r.bottom<=b.bottom && r.left>=b.left && r.right<=b.right &&
+                  r.right-r.left>100 && r.bottom-r.top>25 &&
+                  (pos==2 ? r.left>(b.right+b.left)/2 : abs((r.left+r.right)-(b.left+b.right))<=2) &&
+                  (pos==1 ? r.bottom<(b.bottom+b.top)/2 : r.top>(b.bottom+b.top)/2);
+          }
+          static bool config(PCWSTR mode,PCWSTR pos,PCWSTR time) {
+              notification=mode;position=pos;duration=time;
+              WhTool_ModSettingsChanged();
+              if (ui::options.load().mode!=ui::Disabled)
+                  for(int n=0;n<100 && !ui::threadId.load();n++) pump(20);
+              pump(80);
+              return !panel();
+          }
+          static void drawCases() {
+              std::ofstream raw("panels.bgra",std::ios::binary);
+              bool pass=true;
+              for(int scale:{100,125,150,200}) {
+                  for(bool dark:{false,true}) for(bool on:{false,true}) {
+                      ui::Palette p=dark ? ui::Palette{0xff252525,0xff505050,0xfffafafa,on?0xff60cdffu:0xffbdbdbdu}
+                                         : ui::Palette{0xfffafafa,0xffc9c9c9,0xff1b1b1b,on?0xff0067c0u:0xff606060u};
+                      int w=ui::width*scale/100,h=ui::height*scale/100;
+                      std::vector<DWORD> pixels(w*h);
+                      pass &= ui::draw(pixels.data(),w,h,on,p) && pixels[0]==0 && pixels[(h/2)*w+5]==p.background;
+                      unsigned fg=0;
+                      for(auto pixel:pixels) if(pixel==p.ink) ++fg;
+                      pass &= fg>25;
+                      if(scale==100) raw.write((char*)pixels.data(),pixels.size()*4);
+                  }
+              }
+              result("Light and dark surfaces at 100, 125, 150, 200 percent",pass);
+          }
+          static void noticeCases(){
+              reset();
+              smartcaps::stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+              simulatePhysical=true;
+              bool initial=config(L"disabled",L"bottomCenter",L"normal");
+              key(VK_CAPITAL);key(VK_CAPITAL);
+              result("Disabled starts without UI",initial && state() && !panel() && !ui::thread);
+              key(VK_CAPITAL);key(VK_CAPITAL);
+              initial=config(L"both",L"bottomCenter",L"normal");
+              result("Enabling notifications creates no popup",initial && ui::threadId && !state());
+              if (!ui::threadId) {smartcaps::stop();return;}
+              drawCases();
+              key(VK_CAPITAL);pump(80);
+              result("Single tap has no popup",!state() && !panel());
+              key(VK_CAPITAL);pump(180);
+              result("On at bottom center, click through and focus",state() && visible(true,0));
+              HWND first=panel();
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(80);
+              result("Off replaces on in the same window",!state() && visible(false,0) && panel()==first);
+              pump(815);
+              bool still=visible(false,0);
+              pump(500);
+              result("Default expires after 1.2 s",still && !panel());
+              initial=config(L"onOnly",L"topCenter",L"short");
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(400);
+              result("On only at top center",initial && state() && visible(true,1));
+              pump(560);
+              result("Short expires after 0.8 s",!panel());
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
+              result("On only suppresses off",!state() && !panel());
+              key(VK_CAPITAL,false);pump(95);
+              bool last=visible(true,1);
+              key(VK_CAPITAL,false);pump(95);
+              result("Software off clears pending on",last && !state() && !panel());
+              initial=config(L"both",L"bottomRight",L"long");
+              key(VK_CAPITAL,false);pump(1400);
+              result("Software on at bottom right",initial && state() && visible(true,2));
+              pump(800);
+              result("Long expires after 2 s",!panel());
+              key(VK_CAPITAL,false);pump(95);
+              result("Software off detected",!state() && visible(false,2));
+              result("Disabling clears the popup",config(L"disabled",L"topCenter",L"short") && !panel());
+              mode(true);
+              config(L"both",L"bottomCenter",L"short");
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
+              result("Shift-to-unlock mode on",state() && visible(true,0));
+              pump(900);
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
+              result("No state change produces no popup",state() && !panel());
+              key(VK_LSHIFT);pump(95);
+              result("Left Shift off notification",!state() && visible(false,0));
+              key(VK_CAPITAL);key(VK_CAPITAL);key(VK_RSHIFT);pump(95);
+              result("Right Shift off notification",!state() && visible(false,0));
+              mode(false);
+              reset();
+              simulatePhysical=true;
+              config(L"both",L"topCenter",L"short");
+              HWND other=CreateWindowExW(0,L"STATIC",L"Second",WS_OVERLAPPEDWINDOW,15,15,220,90,
+                                         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+              key(VK_CAPITAL);
+              HWND initialWindow=window;
+              window=other;ShowWindow(other,SW_SHOW);SetForegroundWindow(window);pump(40);
+              key(VK_CAPITAL);
+              result("Taps in two different windows",!state() && blocked==4 && !panel());
+              key(VK_CAPITAL);pump(75);
+              result("New window accepts fresh pair",state() && visible(true,1));
+              window=initialWindow;DestroyWindow(other);SetForegroundWindow(window);pump(40);
+              initial=config(L"unknown",L"unknown",L"unknown");
+              auto c=ui::options.load();
+              result("Invalid settings use defaults",initial && c.mode==ui::Disabled && c.position==ui::BottomCenter && c.duration==1200);
+              smartcaps::stop();
+              result("UI shutdown preserves state",state() && !ui::threadId.load() && !ui::thread);
+              reset();
           }
           int main() {
               report.open(std::getenv("GITHUB_STEP_SUMMARY"));
@@ -232,9 +377,25 @@ jobs:
                   }
               }
               reset();
+              noticeCases();
               SetEvent(finish);
               WaitForSingleObject(thread,5000);
-              if (original) key(VK_CAPITAL);
+              notification=L"both";
+              position=L"bottomCenter";
+              duration=L"normal";
+              bool started=WhTool_ModInit()!=FALSE;
+              if (started) {
+                  for(int i=0;i<100 && !ui::threadId.load();i++) pump(20);
+                  key(VK_CAPITAL,false);pump(130);
+                  result("Production hook and UI startup",state() && visible(true,0));
+                  WhTool_ModUninit();
+                  result("Unload both threads with a visible popup",state() && !ui::threadId && !smartcaps::worker);
+                  key(VK_CAPITAL,false);
+                  started=WhTool_ModInit()!=FALSE;
+                  if (started) WhTool_ModUninit();
+                  result("Re-enable and unload preserves off",started && !state());
+              } else result("Production startup",false);
+              if (state()!=original) key(VK_CAPITAL);
               mode((attributes & KLF_SHIFTLOCK)!=0);
               DestroyWindow(window);
               return failures!=0;
@@ -250,6 +411,11 @@ jobs:
           assert dev.is_file(), dev
           Path('build.cmd').write_text(
               f'@call "{dev}" -no_logo -arch=amd64 -host_arch=amd64 || exit /b 1\n'
-              'cl /nologo /std:c++20 /EHsc /DUNICODE /D_UNICODE test.cpp user32.lib advapi32.lib\n')
+              'cl /nologo /std:c++20 /EHsc /DUNICODE /D_UNICODE test.cpp user32.lib advapi32.lib gdi32.lib gdiplus.lib\n')
           subprocess.run(['cmd.exe', '/d', '/c', 'build.cmd'], check=True)
-          subprocess.run([str(Path('test.exe').resolve())],check=True,timeout=30)
+          run=subprocess.run([str(Path('test.exe').resolve())],timeout=65)
+          # Rendered test buffers only, never a desktop capture.
+          import zlib,base64
+          if Path('panels.bgra').is_file():
+              print("Panels="+base64.b64encode(zlib.compress(Path('panels.bgra').read_bytes())).decode())
+          run.check_returncode()
