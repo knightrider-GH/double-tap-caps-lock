@@ -42,7 +42,7 @@ keyboard works as follows.
 | Shift + letter | Normal | Normal |
 | Any other key | Normal | Normal |
 
-Both taps must start in the same foreground window. Holding the key or
+Both taps must start in the same foreground window. Auto-repeat or
 pressing another key cancels a pending pair. Enabling or disabling the mod
 preserves the current Caps Lock state.
 
@@ -175,9 +175,8 @@ public:
             return pass;
         }
 
-        // A missing release must never complete a pair. After a long gap
-        // without a repeat, treat the next down as a fresh, blocked tap.
-        // Keep event time for the actual interval, including rollover.
+        // Only use delivery time for stale state. Use the original event
+        // timestamps for the double tap, including DWORD rollover.
         const ULONGLONG now = GetTickCount64();
         const ULONGLONG idle = now - lastDown_;
         lastDown_ = now;
@@ -185,7 +184,10 @@ public:
             // A hook cannot tell an overlapping keyboard from auto-repeat.
             // Disarm the pending tap in either case.
             cancel();
-            if (idle <= 2000) return false;
+            // If Windows saw the down, we still owe it the matching up,
+            // even after a slow repeat or a pause during sleep. Only a
+            // previously blocked down can safely restart after a lost up.
+            if (press_ != Press::Blocked || idle <= 2000) return false;
         }
 
         HWND window = GetForegroundWindow();
