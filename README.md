@@ -38,7 +38,7 @@ The default is **400 ms**. Choose a value from **150 to 1000 ms**. Increase it i
 ## Troubleshooting
 
 - **Double taps do nothing?** Check that only one copy is enabled. AutoHotkey scripts and PowerToys Keyboard Manager can also remap Caps Lock.
-- **Use Shift to turn off Caps Lock?** A user reported difficulty switching Caps Lock off with that Windows setting. See [issue #1](https://github.com/knightrider-GH/double-tap-caps-lock/issues/1). If Caps Lock gets stuck, disable the mod and use your usual Windows key to turn it off.
+- **Use Shift to turn off Caps Lock?** This compatibility issue was fixed in [v1.1.0](https://github.com/ramensoftware/windhawk-mods/pull/9141). Update through Windhawk to use the corrected version. [Updated source code](https://github.com/ramensoftware/windhawk-mods/blob/main/mods/double-tap-caps-lock.wh.cpp).
 - **Administrator apps and secure screens** can use the standard Windows Caps Lock behavior.
 - **On-screen keyboards and scripts** also need to double-tap Caps Lock in version 1.0.0.
 
