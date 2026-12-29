@@ -203,7 +203,26 @@ jobs:
               }
               result("Light and dark surfaces at 100, 125, 150, 200 percent",pass);
           }
+          // Simulate a gap between a down and its next repeat, using the actual
+          // Windows tick counter. No test input is required for these transitions.
+          static void delayedReleaseCases(){
+              smartcaps::TapGate passed, atStartup(true), blocked;
+              DWORD t=GetTickCount();
+              bool pass=!passed.allowCaps(true,t,400) && !passed.allowCaps(false,t,400)
+                        && passed.allowCaps(true,t+50,400);
+              bool suppress=!blocked.allowCaps(true,t,400);
+              pump(2200);
+              t=GetTickCount();
+              result("Delayed repeat after a passed down still forwards its release",
+                     pass && !passed.allowCaps(true,t,400) && passed.allowCaps(false,t,400));
+              result("Delayed repeat of a key held at startup forwards its release",
+                     !atStartup.allowCaps(true,t,400) && atStartup.allowCaps(false,t,400));
+              result("Recover from a missing blocked release with a fresh pair",
+                     suppress && !blocked.allowCaps(true,t,400) && !blocked.allowCaps(false,t,400)
+                     && blocked.allowCaps(true,t+50,400) && blocked.allowCaps(false,t+50,400));
+          }
           static void noticeCases(){
+              delayedReleaseCases();
               reset();
               smartcaps::stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
               simulatePhysical=true;
