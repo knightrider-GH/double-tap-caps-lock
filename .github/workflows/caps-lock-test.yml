@@ -38,11 +38,11 @@ jobs:
           #include <gdiplus.h>
           #include <cwchar>
           #include <vector>
-          static PCWSTR notification = L"disabled", position = L"bottomCenter", duration = L"normal";
+          static PCWSTR notification = L"disabled";
           static PCWSTR Wh_GetStringSetting(PCWSTR key) {
-              if (!wcscmp(key,L"Notification")) return notification;
-              if (!wcscmp(key,L"Position")) return position;
-              if (!wcscmp(key,L"Duration")) return duration;
+              if (!wcscmp(key,L"Notifications")) return notification;
+              // The previous test build used this value for the same two-way behavior.
+              if (!wcscmp(key,L"Notification") && !wcscmp(notification,L"enabled")) return L"both";
               return L"";
           }
           static int Wh_GetIntSetting(PCWSTR) {return 400;}
@@ -158,7 +158,7 @@ jobs:
               },reinterpret_cast<LPARAM>(&w));
               return w;
           }
-          static bool visible(bool on,int pos) {
+          static bool visible(bool on) {
               HWND w=panel();
               RECT r{};
               MONITORINFO info{sizeof(info)};
@@ -174,15 +174,22 @@ jobs:
               return (ex & flags)==flags && GetForegroundWindow()==window &&
                   r.top>=b.top && r.bottom<=b.bottom && r.left>=b.left && r.right<=b.right &&
                   r.right-r.left>100 && r.bottom-r.top>25 &&
-                  (pos==2 ? r.left>(b.right+b.left)/2 : abs((r.left+r.right)-(b.left+b.right))<=2) &&
-                  (pos==1 ? r.bottom<(b.bottom+b.top)/2 : r.top>(b.bottom+b.top)/2);
+                  abs((r.left+r.right)-(b.left+b.right))<=2 && r.top>(b.bottom+b.top)/2;
           }
-          static bool config(PCWSTR mode,PCWSTR pos,PCWSTR time) {
-              notification=mode;position=pos;duration=time;
+          static bool above(HWND upper, HWND lower) {
+              if (!upper || !lower) return false;
+              for (HWND w=GetTopWindow(nullptr); w; w=GetWindow(w,GW_HWNDNEXT)) {
+                  if(w==upper) return true;
+                  if(w==lower) return false;
+              }
+              return false;
+          }
+          static bool config(PCWSTR mode) {
+              notification=mode;
               WhTool_ModSettingsChanged();
-              if (ui::options.load().mode!=ui::Disabled)
+              if (!wcscmp(mode,L"enabled"))
                   for(int n=0;n<100 && !ui::threadId.load();n++) pump(20);
-              pump(80);
+              pump(100);
               return !panel();
           }
           static void drawCases() {
@@ -226,59 +233,53 @@ jobs:
               reset();
               smartcaps::stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
               simulatePhysical=true;
-              bool initial=config(L"disabled",L"bottomCenter",L"normal");
+              bool initial=config(L"disabled");
               key(VK_CAPITAL);key(VK_CAPITAL);
               result("Disabled starts without UI",initial && state() && !panel() && !ui::thread);
-              key(VK_CAPITAL);key(VK_CAPITAL);
-              initial=config(L"both",L"bottomCenter",L"normal");
-              result("Enabling notifications creates no popup",initial && ui::threadId && !state());
+              initial=config(L"enabled");
+              result("Enabling while on shows no message",initial && ui::threadId && state());
               if (!ui::threadId) {smartcaps::stop();return;}
               drawCases();
-              key(VK_CAPITAL);pump(80);
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(170);
+              result("First change after enabling can be off",!state() && visible(false));
+              result("Saving settings dismisses an existing message",config(L"enabled"));
+              key(VK_CAPITAL);pump(70);
               result("Single tap has no popup",!state() && !panel());
-              key(VK_CAPITAL);pump(180);
-              result("On at bottom center, click through and focus",state() && visible(true,0));
+              key(VK_CAPITAL);pump(170);
+              result("On at bottom center, click through and focus",state() && visible(true));
               HWND first=panel();
-              key(VK_CAPITAL);key(VK_CAPITAL);pump(80);
-              result("Off replaces on in the same window",!state() && visible(false,0) && panel()==first);
-              pump(815);
-              bool still=visible(false,0);
-              pump(500);
-              result("Default expires after 1.2 s",still && !panel());
-              initial=config(L"onOnly",L"topCenter",L"short");
-              key(VK_CAPITAL);key(VK_CAPITAL);pump(400);
-              result("On only at top center",initial && state() && visible(true,1));
-              pump(560);
-              result("Short expires after 0.8 s",!panel());
-              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
-              result("On only suppresses off",!state() && !panel());
-              key(VK_CAPITAL,false);pump(95);
-              bool last=visible(true,1);
-              key(VK_CAPITAL,false);pump(95);
-              result("Software off clears pending on",last && !state() && !panel());
-              initial=config(L"both",L"bottomRight",L"long");
-              key(VK_CAPITAL,false);pump(1400);
-              result("Software on at bottom right",initial && state() && visible(true,2));
-              pump(800);
-              result("Long expires after 2 s",!panel());
-              key(VK_CAPITAL,false);pump(95);
-              result("Software off detected",!state() && visible(false,2));
-              result("Disabling clears the popup",config(L"disabled",L"topCenter",L"short") && !panel());
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(120);
+              result("Off replaces on in the same window",!state() && visible(false) && panel()==first);
+              pump(705);
+              bool still=visible(false);
+              pump(640);
+              result("Message expires after 1.2 s and stays hidden",still && !panel());
+              key(VK_CAPITAL,false);pump(170);
+              result("Software on detected",state() && visible(true));
+              key(VK_CAPITAL,false);pump(170);
+              result("Software off detected",!state() && visible(false));
+              result("Disabling clears the popup",config(L"disabled") && !panel());
+              key(VK_CAPITAL,false);pump(340);
+              result("Disabled stays silent on state change",state() && !panel());
+              key(VK_CAPITAL,false);
+              bool quiet=config(L"unknown");
+              key(VK_CAPITAL,false);pump(340);
+              result("Invalid setting defaults to disabled",quiet && state() && !panel());
+              key(VK_CAPITAL,false);
               mode(true);
-              config(L"both",L"bottomCenter",L"short");
-              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
-              result("Shift-to-unlock mode on",state() && visible(true,0));
-              pump(900);
-              key(VK_CAPITAL);key(VK_CAPITAL);pump(95);
+              config(L"enabled");
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(155);
+              result("Shift-to-unlock mode on",state() && visible(true));
+              pump(1360);
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(220);
               result("No state change produces no popup",state() && !panel());
-              key(VK_LSHIFT);pump(95);
-              result("Left Shift off notification",!state() && visible(false,0));
-              key(VK_CAPITAL);key(VK_CAPITAL);key(VK_RSHIFT);pump(95);
-              result("Right Shift off notification",!state() && visible(false,0));
-              mode(false);
+              key(VK_LSHIFT);pump(160);
+              result("Left Shift off notification",!state() && visible(false));
+              key(VK_CAPITAL);key(VK_CAPITAL);key(VK_RSHIFT);pump(160);
+              result("Right Shift off notification",!state() && visible(false));
               reset();
               simulatePhysical=true;
-              config(L"both",L"topCenter",L"short");
+              config(L"enabled");
               HWND other=CreateWindowExW(0,L"STATIC",L"Second",WS_OVERLAPPEDWINDOW,15,15,220,90,
                                          nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
               key(VK_CAPITAL);
@@ -286,12 +287,36 @@ jobs:
               window=other;ShowWindow(other,SW_SHOW);SetForegroundWindow(window);pump(40);
               key(VK_CAPITAL);
               result("Taps in two different windows",!state() && blocked==4 && !panel());
-              key(VK_CAPITAL);pump(75);
-              result("New window accepts fresh pair",state() && visible(true,1));
-              window=initialWindow;DestroyWindow(other);SetForegroundWindow(window);pump(40);
-              initial=config(L"unknown",L"unknown",L"unknown");
-              auto c=ui::options.load();
-              result("Invalid settings use defaults",initial && c.mode==ui::Disabled && c.position==ui::BottomCenter && c.duration==1200);
+              key(VK_CAPITAL);pump(155);
+              result("New window accepts fresh pair",state() && visible(true));
+
+              // Put our own test app ahead of a visible notification. A new change
+              // must restore the popup above it without taking keyboard focus.
+              MONITORINFO mon{sizeof(mon)};
+              GetMonitorInfoW(MonitorFromWindow(other,MONITOR_DEFAULTTONEAREST),&mon);
+              RECT b=mon.rcWork;
+              bool raised=SetWindowPos(other,HWND_TOPMOST,b.left,b.top,b.right-b.left,b.bottom-b.top,SWP_SHOWWINDOW);
+              pump(85);
+              bool covered=panel() && above(other,panel());
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(180);
+              result("Popup returns above topmost window on next change",
+                     raised && covered && !state() && visible(false) && above(panel(),other));
+              window=initialWindow;DestroyWindow(other);SetForegroundWindow(window);pump(75);
+              result("Previous window keeps focus on return",GetForegroundWindow()==window);
+              config(L"enabled");
+
+              // Send ordinary input to the test window while bypassing the mod's
+              // callback in the harness. This models a lost event, not UAC itself.
+              simulatePhysical=false;
+              key(VK_CAPITAL,false);pump(380);
+              result("On with no hook callback",state() && visible(true));
+              key(VK_CAPITAL,false);pump(380);
+              result("Off with no hook callback",!state() && visible(false));
+              pump(1370);
+              result("No duplicate message for an unchanged toggle bit",!panel());
+              simulatePhysical=true;
+              key(VK_CAPITAL);key(VK_CAPITAL);pump(155);
+              result("Normal double tap after missed events",state() && visible(true));
               smartcaps::stop();
               result("UI shutdown preserves state",state() && !ui::threadId.load() && !ui::thread);
               reset();
@@ -399,14 +424,12 @@ jobs:
               noticeCases();
               SetEvent(finish);
               WaitForSingleObject(thread,5000);
-              notification=L"both";
-              position=L"bottomCenter";
-              duration=L"normal";
+              notification=L"enabled";
               bool started=WhTool_ModInit()!=FALSE;
               if (started) {
                   for(int i=0;i<100 && !ui::threadId.load();i++) pump(20);
-                  key(VK_CAPITAL,false);pump(130);
-                  result("Production hook and UI startup",state() && visible(true,0));
+                  pump(95);key(VK_CAPITAL,false);pump(175);
+                  result("Production hook and UI startup",state() && visible(true));
                   WhTool_ModUninit();
                   result("Unload both threads with a visible popup",state() && !ui::threadId && !smartcaps::worker);
                   key(VK_CAPITAL,false);
