@@ -54,25 +54,22 @@ Open Windhawk, select **Double-Tap Caps Lock**, then **Settings**.
 The default is 400 ms. Choose a value from 150 to 1000 ms. Increase it if
 double taps are missed, or decrease it if you get accidental toggles.
 
-**Caps Lock notification** is disabled by default. Choose **On and off**
-to see both changes or **On only** to see just the reminder when Caps Lock
-turns on. A single tap, holding the key or saving settings shows nothing.
-
-Choose **Bottom center**, **Top center** or **Bottom right** on the active
-monitor. The message stays for 0.8, 1.2 or 2 seconds. It follows the Windows
-theme, takes no focus and makes no sound. Fast changes share one popup.
+**Caps Lock notifications** are disabled by default. Choose **Enabled** for
+a silent **Caps Lock on** or **Caps Lock off** message when the state changes.
+It appears at the bottom center of the active display for 1.2 seconds,
+follows the Windows theme and leaves typing focus where it is.
 
 Changes apply when you click **Save settings**.
 
 ## Compatibility and limitations
 
-- The mod runs in Windhawk's own process and uses a low-level keyboard hook.
-  Windows doesn't pass key presses to such a hook while an app running as
-  administrator is in focus, so Caps Lock behaves normally there. (This
-  doesn't apply to portable Windhawk started as administrator.)
-- On secure screens such as the sign-in screen, the lock screen and UAC
-  prompts, Caps Lock behaves normally. Changes outside the hook may not
-  produce a notification.
+- The mod runs in Windhawk's own process. Windows may keep the keyboard
+  hook from receiving events in an elevated app. A single press can then
+  toggle Caps Lock normally. The notification can still appear if Windows
+  reports the new state on the same desktop.
+- The mod doesn't cover secure desktops such as sign-in or UAC prompts.
+  Exclusive full-screen apps and some overlays can hide the message.
+  Very rapid changes can appear as one update.
 - Caps Lock events that Windows marks as injected, such as those from
   scripts or on-screen keyboards, pass through without a double tap. They
   cancel a pending tap on the physical keyboard.
@@ -86,11 +83,12 @@ Changes apply when you click **Save settings**.
 
 ## Privacy and performance
 
-- No keystrokes are recorded, stored or sent anywhere. The mod only checks
-  the Caps Lock event, timing, foreground window and whether another key
-  was pressed. Notifications check the lock state after the key event.
-- No simulated keystrokes, no continuous keyboard polling and no additional
-  software.
+- No typing is saved or sent anywhere. The mod tracks Caps Lock, timing,
+  the foreground window handle and whether another key interrupted the pair.
+  It never simulates keystrokes.
+- With notifications disabled there is no periodic key check. When enabled,
+  the popup also checks the Caps Lock toggle bit every 200 ms so it can
+  notice changes even if the keyboard hook missed a press.
 - Open source under the MIT license.
 
 ## Feedback
@@ -110,25 +108,12 @@ with your Windows and Windhawk versions and the steps to reproduce it.
     still get accidental toggles. Range: 150 to 1000.
   #! $min: 150
   #! $max: 1000
-- Notification: disabled
-  $name: Caps Lock notification
-  $description: Show a silent reminder when Caps Lock changes.
+- Notifications: disabled
+  $name: Caps Lock notifications
+  $description: Show a brief, silent message when Caps Lock turns on or off.
   $options:
   - disabled: Disabled
-  - both: On and off
-  - onOnly: On only
-- Position: bottomCenter
-  $name: Notification position
-  $options:
-  - bottomCenter: Bottom center
-  - topCenter: Top center
-  - bottomRight: Bottom right
-- Duration: normal
-  $name: Notification duration
-  $options:
-  - short: 0.8 seconds
-  - normal: 1.2 seconds
-  - long: 2 seconds
+  - enabled: Enabled
 */
 // ==/WindhawkModSettings==
 
@@ -224,17 +209,12 @@ static std::atomic<unsigned> interval{400};
 static HANDLE stopEvent, readyEvent, worker;
 static DWORD startupError;
 
-// The hook only queues a state check. Painting, DPI, theme and expiry are
-// handled on their own thread. No thread is started for the default settings.
+// A single UI thread reads the toggle bit, draws and expires the popup.
+// No UI thread starts with the default settings.
 namespace notice {
-enum Mode : BYTE { Disabled, Both, OnOnly };
-enum Position : BYTE { BottomCenter, TopCenter, BottomRight };
-struct Options {
-    Mode mode;
-    Position position;
-    WORD duration;
-};
-static std::atomic<Options> options{Options{Disabled, BottomCenter, 1200}};
+constexpr DWORD kDuration = 1200;
+constexpr DWORD kSample = 200;
+static std::atomic<bool> enabled{false};
 static std::atomic<DWORD> threadId{0};
 static HANDLE thread;
 constexpr UINT kCheck = WM_APP + 1, kReset = WM_APP + 2;
@@ -307,7 +287,7 @@ bool draw(void* pixels, int w, int h, bool on, Palette p) {
                         RectF(41, 0, width - 45, height), &format, &ink) == Ok;
 }
 
-bool show(HWND popup, bool on, Position position) {
+bool show(HWND popup, bool on) {
     HWND active = GetForegroundWindow();
     HMONITOR monitor = MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{sizeof(info)};
@@ -328,8 +308,6 @@ bool show(HWND popup, bool on, Position position) {
     int margin = MulDiv(28, dpi, 96);
     POINT dst{work.left + (work.right - work.left - size.cx) / 2,
               work.bottom - margin - size.cy};
-    if (position == TopCenter) dst.y = work.top + margin;
-    if (position == BottomRight) dst.x = work.right - margin - size.cx;
     if (dst.x < work.left || dst.y < work.top || dst.y + size.cy > work.bottom)
         return false;
 
@@ -352,9 +330,19 @@ bool show(HWND popup, bool on, Position position) {
     DeleteDC(dc);
     if (ok) {
         SetWindowTextW(popup, label(on));
-        ShowWindow(popup, SW_SHOWNOACTIVATE);
+        // An always-on-top app may have moved ahead of the previous popup.
+        // Raise it only once per change, without activating it.
+        ok = SetWindowPos(popup, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE |
+                          SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
     }
     return ok;
+}
+
+bool onInputDesktop() {
+    BOOL active = FALSE;
+    return GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),
+                                     UOI_IO, &active, sizeof(active), nullptr) &&
+           active;
 }
 
 DWORD WINAPI display(LPVOID) {
@@ -375,74 +363,72 @@ DWORD WINAPI display(LPVOID) {
     }
 
     threadId.store(GetCurrentThreadId());
-    ULONGLONG check = 0, hide = 0;
-    bool before = false;
-    int retries = 0;
+    // GetKeyState reflects a thread's input queue. Compare samples on this
+    // one thread, never a "before" on the hook with an "after" on the UI.
+    bool known = false, last = false;
+    ULONGLONG sample = GetTickCount64(), hide = 0;
     auto dismiss = [&]() {
         if (hide) ShowWindow(popup, SW_HIDE);
         hide = 0;
     };
     for (;;) {
         ULONGLONG now = GetTickCount64();
-        ULONGLONG next = check && (!hide || check < hide) ? check : hide;
+        ULONGLONG next = hide && (!sample || hide < sample) ? hide : sample;
         DWORD wait = !next ? INFINITE : next > now ? DWORD(next - now) : 0;
         DWORD result = MsgWaitForMultipleObjectsEx(1, &stopEvent, wait,
                                                    QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (result == WAIT_OBJECT_0 || result == WAIT_FAILED) break;
 
         MSG msg{};
-        // Refresh the thread's input state before reading the toggle bit.
         if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) break;
             if (!msg.hwnd && msg.message == kReset) {
-                check = 0;
+                known = false;
                 dismiss();
+                sample = GetTickCount64();
             } else if (!msg.hwnd && msg.message == kCheck) {
-                if (GetTickCount() - DWORD(msg.lParam) < 250) {
-                    before = msg.wParam != 0;
-                    retries = 2;
-                    check = GetTickCount64() + 32;
-                }
+                // The hook runs before Windows applies the press. Check
+                // shortly afterwards, keeping any earlier deadline.
+                ULONGLONG soon = GetTickCount64() + 32;
+                if (!sample || soon < sample) sample = soon;
             } else {
                 DispatchMessageW(&msg);
             }
         }
 
         now = GetTickCount64();
-        Options cfg = options.load();
-        if (cfg.mode == Disabled) {
-            check = 0;
+        if (!enabled.load()) {
             dismiss();
+            sample = 0;
+            known = false;
             continue;
         }
         if (hide && now >= hide) dismiss();
-        if (check && now >= check) {
-            check = 0;
-            bool on = (GetKeyState(VK_CAPITAL) & 1) != 0;
-            if (on == before) {
-                // For example, pressing Caps again under Shift-to-unlock may
-                // leave it on. Never predict the result of a permitted press.
-                if (retries-- > 0) check = now + 32;
-            } else if ((!on && cfg.mode == OnOnly) ||
-                       !show(popup, on, cfg.position)) {
-                dismiss();
+        if (sample && now < sample) continue;
+
+        // Discard stale state after sleep or a switch to a secure desktop.
+        if (sample && now - sample > 2000) known = false;
+        sample = now + kSample;
+        if (!onInputDesktop()) {
+            known = false;
+            dismiss();
+            continue;
+        }
+        const bool on = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        if (known && on != last) {
+            if (show(popup, on)) {
+                hide = GetTickCount64() + kDuration;
             } else {
-                hide = GetTickCount64() + cfg.duration;
+                dismiss();
             }
         }
+        last = on;
+        known = true;
     }
     threadId.store(0);
     DestroyWindow(popup);
     Gdiplus::GdiplusShutdown(token);
     return 0;
-}
-
-int choice(PCWSTR key, PCWSTR first, PCWSTR second) {
-    PCWSTR value = Wh_GetStringSetting(key);
-    if (!value) return 0;
-    int result = wcscmp(value, first) == 0 ? 1 : wcscmp(value, second) == 0 ? 2 : 0;
-    Wh_FreeStringSetting(value);
-    return result;
 }
 
 void join() {
@@ -454,16 +440,14 @@ void join() {
 }
 
 void configure() {
-    int duration = choice(L"Duration", L"short", L"long");
-    Options cfg{
-        Mode(choice(L"Notification", L"both", L"onOnly")),
-        Position(choice(L"Position", L"topCenter", L"bottomRight")),
-        WORD(duration == 1 ? 800 : duration == 2 ? 2000 : 1200)};
-    options.store(cfg);
+    PCWSTR value = Wh_GetStringSetting(L"Notifications");
+    bool active = value && wcscmp(value, L"enabled") == 0;
+    if (value) Wh_FreeStringSetting(value);
+    enabled.store(active);
     if (thread && WaitForSingleObject(thread, 0) == WAIT_OBJECT_0) join();
     DWORD id = threadId.load();
     if (id) PostThreadMessageW(id, kReset, 0, 0);
-    if (!thread && cfg.mode != Disabled && stopEvent)
+    if (!thread && active && stopEvent)
         thread = CreateThread(nullptr, 0, display, nullptr, 0, nullptr);
 }
 }  // namespace notice
@@ -487,16 +471,11 @@ LRESULT CALLBACK keyboard(int code, WPARAM message, LPARAM data) {
                     }
                 }
                 if (down) {
-                    // The callback runs before the toggle. Let Windows finish,
-                    // then verify the state off the input thread.
+                    // A hint for faster display. Only the observed lock bit
+                    // determines whether the UI actually shows a message.
                     DWORD ui = notice::threadId.load(std::memory_order_relaxed);
-                    if (ui && notice::options.load().mode != notice::Disabled) {
-                        bool before = (GetKeyState(VK_CAPITAL) & 1) != 0;
-                        auto result = CallNextHookEx(nullptr, code, message, data);
-                        if (!result) {
-                            PostThreadMessageW(ui, notice::kCheck, before, GetTickCount());
-                        }
-                        return result;
+                    if (ui && notice::enabled.load(std::memory_order_relaxed)) {
+                        PostThreadMessageW(ui, notice::kCheck, 0, 0);
                     }
                 }
             } else if (down) {
