@@ -56,8 +56,9 @@ double taps are missed, or decrease it if you get accidental toggles.
 
 **Caps Lock notifications** are disabled by default. Choose **Enabled** for
 a silent **Caps Lock on** or **Caps Lock off** message when the state changes.
-It appears at the bottom center of the active display for 1.2 seconds,
-follows the Windows theme and leaves typing focus where it is.
+It appears in the upper center of the active display, 15% of the way
+down, for 0.8 seconds. It follows the Windows theme without taking
+focus away from your app.
 
 Changes apply when you click **Save settings**.
 
@@ -212,7 +213,7 @@ static DWORD startupError;
 // A single UI thread reads the toggle bit, draws and expires the popup.
 // No UI thread starts with the default settings.
 namespace notice {
-constexpr DWORD kDuration = 1200;
+constexpr DWORD kDuration = 800;
 constexpr DWORD kSample = 200;
 static std::atomic<bool> enabled{false};
 static std::atomic<DWORD> threadId{0};
@@ -305,11 +306,14 @@ bool show(HWND popup, bool on) {
     UINT dpi = getDpi ? getDpi(popup) : 96;
     if (!dpi) dpi = 96;
     SIZE size{MulDiv(width, dpi, 96), MulDiv(height, dpi, 96)};
-    int margin = MulDiv(28, dpi, 96);
-    POINT dst{work.left + (work.right - work.left - size.cx) / 2,
-              work.bottom - margin - size.cy};
-    if (dst.x < work.left || dst.y < work.top || dst.y + size.cy > work.bottom)
-        return false;
+    const LONG workWidth = work.right - work.left;
+    const LONG workHeight = work.bottom - work.top;
+    if (size.cx > workWidth || size.cy > workHeight) return false;
+
+    // Center the popup 15% of the way down the usable display.
+    const LONG offset = (3 * workHeight - 10 * size.cy + 10) / 20;
+    POINT dst{work.left + (workWidth - size.cx) / 2,
+              work.top + (offset > 0 ? offset : 0)};
 
     BITMAPINFO bi{};
     bi.bmiHeader = {sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB};

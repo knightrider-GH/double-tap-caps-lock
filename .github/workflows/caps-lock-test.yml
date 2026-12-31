@@ -174,7 +174,8 @@ jobs:
               return (ex & flags)==flags && GetForegroundWindow()==window &&
                   r.top>=b.top && r.bottom<=b.bottom && r.left>=b.left && r.right<=b.right &&
                   r.right-r.left>100 && r.bottom-r.top>25 &&
-                  abs((r.left+r.right)-(b.left+b.right))<=2 && r.top>(b.bottom+b.top)/2;
+                  abs((r.left+r.right)-(b.left+b.right))<=2 &&
+                  abs(10*(r.top+r.bottom-2*b.top)-3*(b.bottom-b.top))<=10;
           }
           static bool above(HWND upper, HWND lower) {
               if (!upper || !lower) return false;
@@ -246,14 +247,14 @@ jobs:
               key(VK_CAPITAL);pump(70);
               result("Single tap has no popup",!state() && !panel());
               key(VK_CAPITAL);pump(170);
-              result("On at bottom center, click through and focus",state() && visible(true));
+              result("On at upper center (15%), click through and focus",state() && visible(true));
               HWND first=panel();
               key(VK_CAPITAL);key(VK_CAPITAL);pump(120);
               result("Off replaces on in the same window",!state() && visible(false) && panel()==first);
-              pump(705);
+              pump(320);
               bool still=visible(false);
-              pump(640);
-              result("Message expires after 1.2 s and stays hidden",still && !panel());
+              pump(580);
+              result("Message expires after 0.8 s and stays hidden",ui::kDuration==800 && still && !panel());
               key(VK_CAPITAL,false);pump(170);
               result("Software on detected",state() && visible(true));
               key(VK_CAPITAL,false);pump(170);
